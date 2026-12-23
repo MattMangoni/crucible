@@ -70,6 +70,8 @@ crucible record-council <run-dir> \
   --notes "Fixed race in lock cleanup; rebutted speculative caching suggestion"
 ```
 
+`record-council` already counts the round. Never also run `crucible budget <run-dir> council --consume`: it counts the round twice and ends the run early.
+
 4. **Pass rule** (`contract.council.passRule`):
    - `convergence` (default): the round passes when there are `0` blockers, `0` majors outside the latest fix hunks, and the **median** score meets `contract.council.minScore`. The median is waived while `--fix-majors > 0`, because those members scored the fix-hunk majors you are about to close. One reviewer holding out on a point you rebutted does not keep the loop spinning.
    - `scores` (legacy, and contracts signed before `passRule` existed): `0` blockers and every member meets `member.minScore ?? contract.council.minScore`.
