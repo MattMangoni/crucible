@@ -20,12 +20,22 @@
     "version": { "const": 1 },
     "slug": { "type": "string" },
     "repo": { "type": "string" },
+    "canonicalRepo": { "type": "string" },
+    "tier": { "enum": ["quick", "standard", "heavy"] },
     "base": { "type": "string" },
     "branch": { "type": "string" },
     "ticket": { "type": ["string", "null"] },
+    "dependsOn": { "type": ["string", "null"] },
+    "group": { "type": ["string", "null"] },
     "createdAt": { "type": "string", "format": "date-time" },
     "signedAt": { "type": ["string", "null"], "format": "date-time" },
+    "configSources": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "council": { "type": "object" },
+    "roles": { "type": "object" },
+    "proofs": { "type": "object" },
     "budgets": { "type": "object" },
     "pr": {
       "type": "object",

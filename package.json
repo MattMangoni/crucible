@@ -11,6 +11,7 @@
     "crucible": "./bin/crucible.mjs"
   },
   "scripts": {
+    "check": "node scripts/check.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "repository": {
