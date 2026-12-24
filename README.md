@@ -19,15 +19,12 @@ Built to run on top of your existing subscriptions (Claude, Codex, Antigravity) 
 3. TIDY          2-agent read-only DRY/KISS cleanup pass → apply → verify
                        │
                        ▼
-4. COUNCIL       Bounded hub-and-spoke multi-model review (max 5 rounds, 3 if --heavy)
-                 → UI diffs: coordinator renders desktop/phone/320px first
-                 → Round 1 exhaustive audit; Round 2+ delta convergence review
-                 → severity-anchored rubric + adversarial check before scoring >= 9
-                 → coordinator judges findings against code + spec.md
-                 → applies valid fixes + logs rejections in rebuttals.md
-                 → same area failing twice → recorded redesign, not a third patch
-                 → exits on 0 blockers, 0 majors outside the latest fix hunks,
-                   median >= minScore; fix-hunk majors close as a verified follow-up
+4. COUNCIL       Bounded verdict-based multi-model review (2 + 1 light; 1 on quick)
+                 → Round 1 receives the Proofs Digest (TLA+, E2E, full-page UI/UX audit)
+                 → each member reviews through a distinct lens (Spec/UX, State/Safety, Architecture)
+                 → binary APPROVE / REQUEST_CHANGES on concrete failures (exits after Round 1 if clean)
+                 → coordinator judges findings against code + spec.md, logs rejections in rebuttals.md
+                 → localized single-lens or fix-hunk majors close via +1 single-reviewer fix-check
                        │
                        ▼
 5. PR & CI       `crucible gate pr-open` → draft PR + council score table
@@ -59,11 +56,12 @@ sh install.sh
 
 `install.sh` symlinks:
 - `bin/crucible.mjs` → `~/.local/bin/crucible`
-- `skills/crucible` → `~/.agents/skills/crucible` and `~/.claude/skills/crucible`
+- `skills/crucible` → `~/.agents/skills/crucible`, `~/.claude/skills/crucible`, `~/.gemini/config/skills/crucible`, and `~/.codex/skills/crucible`
 
-Run tests:
+Run checks and tests:
 
 ```sh
+npm run check
 npm test
 ```
 
@@ -81,20 +79,29 @@ Create an optional `~/.config/crucible/config.json` (and/or `.crucible.json` ins
   "defaults": {
     "council": {
       "members": [
-        { "name": "Claude Opus 5.5", "provider": "claudeAgent", "model": "claude-opus-5-5", "options": { "effort": "high" } },
-        { "name": "GPT 6.2 Sol", "provider": "codex", "model": "gpt-6.2-sol", "options": { "reasoningEffort": "high" } },
-        { "name": "Gemini 4 Neon", "provider": "antigravity", "model": "gemini-4-neon", "options": { "thought_level": "high" } }
+        { "name": "Claude Opus 5.6", "provider": "claudeAgent", "model": "claude-opus-5-6", "options": { "effort": "high" }, "lens": "Spec compliance, user flows, edge-case UX, copy, and acceptance criteria completeness." },
+        { "name": "GPT 6.3 Astra", "provider": "codex", "model": "gpt-6.3-astra", "options": { "reasoningEffort": "high" }, "lens": "State transitions, concurrency, security, data integrity, error handling, and failure modes." },
+        { "name": "Gemini 4 Neon", "provider": "antigravity", "model": "gemini-4-neon", "options": { "thought_level": "high" }, "lens": "Architecture, cross-file contracts, external callers, DRY/KISS, and silent regressions." }
       ],
-      "minScore": 9,
-      "maxRounds": 5,
-      "heavyMaxRounds": 3,
-      "passRule": "convergence",
+      "maxRounds": 2,
+      "quickMaxRounds": 1,
+      "heavyMaxRounds": 2,
+      "passRule": "verdict",
       "hotspotRounds": 2,
       "renderCheck": "auto",
       "specCouncil": "auto"
     },
+    "roles": {
+      "quickReviewer": { "name": "GPT 6.3 Astra", "provider": "codex", "model": "gpt-6.3-astra", "options": { "reasoningEffort": "high" } },
+      "uiImplementer": { "name": "Claude Opus 5.6", "provider": "claudeAgent", "model": "claude-opus-5-6", "options": { "effort": "high" } }
+    },
+    "proofs": {
+      "tla": true,
+      "e2e": true,
+      "uiAudit": "auto"
+    },
     "budgets": {
-      "councilRounds": 5,
+      "councilRounds": 2,
       "ciFixPushes": 3,
       "prWatchPushes": 5
     },
@@ -131,30 +138,41 @@ Each entry in `council.members` also accepts two optional calibration fields:
 - `minScore` (number, `1–10`) — overrides `council.minScore` for that member only.
 - `calibration` (string) — extra review guidance appended verbatim to that member's council prompt. The default GPT member ships with one that keeps unlikely multi-condition races and narrow pixel-math edge cases at `minor`. Replacing `members` in your config replaces that default, so copy it over if you want it.
 
+Run tiers, roles & proofs:
+- `quick` (`crucible sign --tier quick`) — skips Spec Council and runs a single targeted review round (`quickMaxRounds`, default `1`) with `roles.quickReviewer` (falling back to the first member).
+- `standard` (default) — `specCouncil: "auto"`, `2 + 1` verdict council (up to 2 full multi-model rounds + 1 optional single-reviewer fix-check; exits immediately after Round 1 if clean).
+- `heavy` (`crucible sign --tier heavy` or `--heavy`) — forces `specCouncil: "always"` alongside the `2 + 1` verdict council.
+- `roles` (optional) — `quickReviewer` sets the single reviewer for `quick` runs and `+1` light fix-checks; `uiImplementer` names a model to delegate UI implementation to.
+- `proofs` — `tla: true` and `e2e: true` are mandatory on all tiers (`crucible record-proof --kind tla|e2e`, with `.tla` models stored under `<run-dir>/formal/` by default). Sign UI changes with `--ui` to also gate on a candid full-page UI/UX & subtle-animation audit (`--kind ui-audit`).
+
 Council loop settings:
-- `passRule` — `convergence` (default): `0` blockers, `0` accepted majors outside the latest fix hunks, median score `>= minScore`; majors left only in the newest fix hunks are closed with a verified `record-council --followup` instead of another round. `scores`: `0` blockers and every member `>=` its `minScore` (used automatically for contracts signed before `passRule` existed).
-- `heavyMaxRounds` (default `3`) — round cap applied by `crucible sign --heavy` for UI-heavy or large changes.
+- `passRule` — `verdict` (default): binary `APPROVE` / `REQUEST_CHANGES` + `0` accepted blockers & majors; exits immediately after Round 1 when clean, supports single-lens `--light-check` and fix-hunk majors via `+1` single-reviewer `record-council --followup`. Legacy `convergence` and `scores` rules remain supported.
+- `members[].lens` — primary review angle per member so reviewers cover distinct axes (Spec/UX, State/Safety, Architecture/Regressions) instead of overlapping.
 - `hotspotRounds` (default `2`) — consecutive failing rounds with accepted findings in the same `--areas` entry before the next round requires `<run-dir>/council/redesign-<N>.md`.
-- `renderCheck` — `auto` (default, UI diffs only), `always`, or `never`: the coordinator drives the app at desktop, phone, and 320px before each round.
+- `renderCheck` — `auto` (default, UI diffs only), `always`, or `never`: drive affected pages across desktop, phone, and 320px before each council round.
 
 ## CLI reference
 
 | Command | Purpose |
 | --- | --- |
 | `crucible config [--repo <dir>]` | Print merged defaults + matching profiles + `.crucible.json` |
-| `crucible init <slug> [opts]` | Create run directory with `spec.md`, `contract.json`, `state.json`, `rebuttals.md` |
-| `crucible sign <run-dir> [--heavy]` | Validate `spec.md`, lock `contract.json`, advance `grill` → `implement`; `--heavy` caps council rounds at `heavyMaxRounds` |
+| `crucible init <slug> [opts]` | Create run directory (`spec.md`, `contract.json`, `state.json`, `rebuttals.md`, `formal/`); supports `--depends-on` and `--group` |
+| `crucible sign <run-dir> [--tier quick\|standard\|heavy] [--ui]` | Validate `spec.md`, lock `contract.json`, apply tier, stack/group, & UI audit requirements, advance `grill` → `implement` |
 | `crucible lock -- <cmd...>` | Run any heavy command under the machine-wide mutex |
-| `crucible verify <run-dir> -- <cmd...>` | Run verification under the lock and stamp `verifiedSha` on `HEAD` |
+| `crucible verify <run-dir> [-- <cmd...>]` | Run verification (explicit command or `contract.verify`) under the lock and stamp `verifiedSha` on `HEAD` |
+| `crucible record-proof <run-dir> --kind <tla\|e2e\|ui-audit> --summary <text>` | Record mandatory TLA+, E2E, or UI/UX & motion audit proof required before `pr-open` |
 | `crucible record-tidy <run-dir>` | Record completed tidy pass on clean `HEAD` |
-| `crucible record-council <run-dir> --scores <json> --blockers <n> --majors <n> [--fix-majors <n>] [--areas <a,b>]` | Record a council round, evaluate pass/fail, flag hot spots, enforce round budget |
-| `crucible record-council <run-dir> --followup` | Record verified fixes for the fix-hunk majors a converged round left |
+| `crucible record-council <run-dir> --verdicts <json> --blockers <n> --majors <n> [--fix-majors <n>] [--light-check] [--areas <a,b>]` | Record a council round, evaluate pass/early-exit, flag hot spots, enforce round cap (`--scores` still supported for legacy rules) |
+| `crucible record-council <run-dir> --followup [--reviewer <name>] [--verdict <approve\|request-changes>]` | Record the `+1` light fix-check for follow-up majors |
 | `crucible record-pr <run-dir> --url <url>` | Record opened PR URL |
-| `crucible record-ci <run-dir> --status <green\|failed>` | Record CI outcome for `HEAD` |
+| `crucible record-ci <run-dir> --status <green\|failed\|pending-parent>` | Record CI outcome for `HEAD` (`pending-parent` allowed only on stacked runs with `dependsOn`) |
 | `crucible budget <run-dir> <council\|ci\|watch> [--consume]` | Check or consume loop budget; pauses run and exits non-zero when exhausted |
 | `crucible gate <run-dir> <phase>` | Enforce deterministic phase invariants before advancing |
 | `crucible pause <run-dir> --reason <text>` | Pause run for human decision |
-| `crucible status [<run-dir>] [--all]` | Inspect one run or list all runs across repos |
+| `crucible archive <run-dir> [--force]` | Hide a finished run from default `status --all` and `merge-order` views |
+| `crucible status [<run-dir>] [--all] [--group <name>] [--include-archived]` | Inspect one run or list active runs across repos |
+| `crucible merge-order [--group <name>]` | Compute topological merge waves for parallel, stacked, and multi-repo runs |
+| `crucible retro <run-dir>` | Read-only friction report pointing to artifacts for post-run `retro` proposals |
 | `crucible attention` | Read-only triage of open GitHub PRs waiting on you (requires `gh` + `jq`) |
 
 ## Built-in PR playbooks

@@ -1,16 +1,20 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { resolveConfig } from "../lib/config.mjs";
+import { DEFAULT_CONFIG, resolveConfig } from "../lib/config.mjs";
 import { acquireLock, releaseLock } from "../lib/lock.mjs";
+import { repoKey } from "../lib/paths.mjs";
 import {
+  archiveRun,
   checkBudget,
   gatePhase,
+  getMergeOrder,
+  getRetroReport,
   getStatus,
   initRun,
   listRuns,
@@ -18,6 +22,7 @@ import {
   recordCouncil,
   recordCouncilFollowup,
   recordPr,
+  recordProof,
   recordTidy,
   recordVerify,
   signRun,
@@ -127,13 +132,50 @@ describe("crucible", () => {
 
     const resolved = resolveConfig(acmeDir);
     assert.equal(resolved.config.council.minScore, 9);
-    assert.equal(resolved.config.council.maxRounds, 5);
-    assert.equal(resolved.config.budgets.councilRounds, 5);
+    assert.equal(resolved.config.council.maxRounds, 2);
+    assert.equal(resolved.config.budgets.councilRounds, 2);
+    assert.equal(resolved.config.council.passRule, "verdict");
     assert.equal(resolved.config.hooks.postWorktreeSetup, "/usr/local/bin/setup");
     assert.equal(resolved.config.pr.language, "it");
     assert.deepEqual(resolved.config.verify, ["pnpm lint", "pnpm test"]);
     assert.equal(resolved.config.pr.neverMerge, true);
     assert.equal(resolved.config.pr.neverForcePush, true);
+  });
+
+  it("resolves path profiles, repo config, and state dir via the main repo root inside a linked worktree", () => {
+    const acmeDir = makeTempRepo(path.join(tmp, "work", "Acme"), "api");
+    const wtDir = path.join(tmp, "t3-worktrees", "api", "t3-deadbeef");
+    fs.mkdirSync(path.dirname(wtDir), { recursive: true });
+    git(["worktree", "add", "-b", "feat/wt-check", wtDir], acmeDir);
+
+    fs.writeFileSync(
+      process.env.CRUCIBLE_CONFIG,
+      JSON.stringify({
+        profiles: [
+          {
+            match: `${path.join(tmp, "work", "Acme")}/*`,
+            hooks: { postWorktreeSetup: "/usr/local/bin/bb-setup", workflowSkill: "acme-flow" },
+            pr: { language: "it" },
+          },
+        ],
+      }),
+      "utf8"
+    );
+    // Untracked local .crucible.json in the main repo should still be picked up by the worktree.
+    fs.writeFileSync(path.join(acmeDir, ".crucible.json"), JSON.stringify({ verify: ["npm test"] }), "utf8");
+
+    const resolved = resolveConfig(wtDir);
+    assert.equal(resolved.repoRoot, wtDir);
+    assert.equal(resolved.canonicalRepoRoot, acmeDir);
+    assert.equal(resolved.config.hooks.postWorktreeSetup, "/usr/local/bin/bb-setup");
+    assert.equal(resolved.config.hooks.workflowSkill, "acme-flow");
+    assert.equal(resolved.config.pr.language, "it");
+    assert.deepEqual(resolved.config.verify, ["npm test"]);
+
+    const run = initRun({ slug: "wt-run", repoDir: wtDir });
+    assert.equal(path.basename(path.dirname(run.runDir)), repoKey(acmeDir));
+    assert.equal(run.contract.repo, wtDir);
+    assert.equal(run.contract.canonicalRepo, acmeDir);
   });
 
   it("enforces heavy-command lock mutual exclusion and reclaims dead-PID locks", async () => {
@@ -195,11 +237,11 @@ describe("crucible", () => {
     assert.equal(recordTidy(run.runDir, { repoDir: repo, summary: "clean" }).ok, true);
     assert.equal(gatePhase(run.runDir, "council", { repoDir: repo }).ok, true);
 
-    // Round 1 fails (score 8, 1 blocker) -> pr-open blocked.
+    // Round 1 fails (1 blocker) -> pr-open blocked.
     const r1 = recordCouncil(run.runDir, {
       repoDir: repo,
       round: 1,
-      scores: { "Claude Opus 5.5": 8, "GPT 6.2 Sol": 9, "Gemini 4 Neon": 8 },
+      verdicts: { "Claude Opus 5.6": "request-changes", "GPT 6.3 Astra": "approve", "Gemini 4 Neon": "approve" },
       blockers: 1,
       majors: 0,
     });
@@ -216,11 +258,21 @@ describe("crucible", () => {
     const r2 = recordCouncil(run.runDir, {
       repoDir: repo,
       round: 2,
-      scores: { "Claude Opus 5.5": 9, "GPT 6.2 Sol": 10, "Gemini 4 Neon": 9 },
+      verdicts: { "Claude Opus 5.6": "approve", "GPT 6.3 Astra": "approve", "Gemini 4 Neon": "approve" },
       blockers: 0,
       majors: 0,
     });
     assert.equal(r2.passed, true);
+
+    // Missing mandatory TLA+ and E2E proofs must still block pr-open.
+    const missingProofsGate = gatePhase(run.runDir, "pr-open", { repoDir: repo });
+    assert.equal(missingProofsGate.ok, false);
+    assert.match(missingProofsGate.errors.join("\n"), /TLA\+/);
+    assert.match(missingProofsGate.errors.join("\n"), /End-to-end/);
+
+    fs.writeFileSync(path.join(run.formalDir, "widget.tla"), "---- MODULE widget ----\n====\n", "utf8");
+    assert.equal(recordProof(run.runDir, { repoDir: repo, kind: "tla", summary: "TLC: 0 violations" }).ok, true);
+    assert.equal(recordProof(run.runDir, { repoDir: repo, kind: "e2e", summary: "GET /widgets E2E green" }).ok, true);
 
     // Sneaky unreviewed commit after council must fail pr-open gate.
     fs.writeFileSync(path.join(repo, "widget.js"), "export const widget = 3;\n", "utf8");
@@ -229,17 +281,11 @@ describe("crucible", () => {
     assert.equal(recordVerify(run.runDir, { repoDir: repo, exitCode: 0 }).ok, true);
     const staleCouncilGate = gatePhase(run.runDir, "pr-open", { repoDir: repo });
     assert.equal(staleCouncilGate.ok, false);
-    assert.match(staleCouncilGate.errors[0], /Re-run council on HEAD/);
+    assert.match(staleCouncilGate.errors.join("\n"), /Re-run council on HEAD/);
 
-    // Round 3 passes on HEAD -> pr-open succeeds.
-    const r3 = recordCouncil(run.runDir, {
-      repoDir: repo,
-      round: 3,
-      scores: { "Claude Opus 5.5": 9, "GPT 6.2 Sol": 9, "Gemini 4 Neon": 10 },
-      blockers: 0,
-      majors: 0,
-    });
-    assert.equal(r3.passed, true);
+    // Reset back to the council-verified commit -> pr-open succeeds.
+    git(["reset", "--hard", "HEAD~1"], repo);
+    assert.equal(recordVerify(run.runDir, { repoDir: repo, exitCode: 0 }).ok, true);
     assert.equal(gatePhase(run.runDir, "pr-open", { repoDir: repo }).ok, true);
 
     // pr-ready requires PR URL and green CI on HEAD.
@@ -267,6 +313,7 @@ describe("crucible", () => {
         defaults: {
           council: {
             minScore: 9,
+            maxRounds: 5,
             passRule: "scores",
             members: [
               {
@@ -303,6 +350,7 @@ describe("crucible", () => {
     assert.equal(resolved.config.council.members[1].minScore, 8);
 
     const run = initRun({ slug: "calibration-test", repoDir: repo });
+    assert.equal(recordVerify(run.runDir, { repoDir: repo, exitCode: 0 }).ok, true);
 
     // Round 1: Opus scores 9 (below its 10 override) -> fails even though GPT 8 meets its 8 override and Gemini 9 meets global 9.
     const r1 = recordCouncil(run.runDir, {
@@ -360,15 +408,29 @@ describe("crucible", () => {
     assert.equal(getStatus(run.runDir).phase, "paused");
   });
 
-  function councilReadyRun(slug, { heavy = false } = {}) {
+  function councilReadyRun(slug, { tier, heavy = false, ui = false, passRule, maxRounds } = {}) {
     const repo = makeTempRepo(tmp, `${slug}-repo`);
+    if (passRule || maxRounds) {
+      const council = {};
+      if (passRule) council.passRule = passRule;
+      if (maxRounds) council.maxRounds = maxRounds;
+      fs.writeFileSync(path.join(repo, ".crucible.json"), JSON.stringify({ council }), "utf8");
+      git(["add", ".crucible.json"], repo);
+      git(["commit", "-m", "chore: test council config"], repo);
+    }
     const run = initRun({ slug, repoDir: repo });
     fillValidSpec(run.specPath);
-    assert.equal(signRun(run.runDir, { heavy }).ok, true);
+    assert.equal(signRun(run.runDir, { tier, heavy, ui }).ok, true);
     commitAndVerify(repo, run, "v1");
     assert.equal(recordTidy(run.runDir, { repoDir: repo }).ok, true);
     assert.equal(gatePhase(run.runDir, "council", { repoDir: repo }).ok, true);
     return { repo, run };
+  }
+
+  function recordMandatoryProofs(run, repo) {
+    fs.writeFileSync(path.join(run.formalDir, `${run.contract.slug}.tla`), "---- MODULE spec ----\n====\n", "utf8");
+    assert.equal(recordProof(run.runDir, { repoDir: repo, kind: "tla", summary: "TLC: 0 violations" }).ok, true);
+    assert.equal(recordProof(run.runDir, { repoDir: repo, kind: "e2e", summary: "Full E2E suite passed" }).ok, true);
   }
 
   function commitAndVerify(repo, run, content) {
@@ -378,21 +440,120 @@ describe("crucible", () => {
     assert.equal(recordVerify(run.runDir, { repoDir: repo, exitCode: 0 }).ok, true);
   }
 
-  it("defaults to the convergence rule with a calibrated GPT member and a heavy-change round cap", () => {
+  it("defaults to the verdict rule, differentiated lenses, current models, and 2+1 cap", () => {
     const repo = makeTempRepo(tmp, "defaults-repo");
     const { config } = resolveConfig(repo);
-    assert.equal(config.council.passRule, "convergence");
-    assert.equal(config.council.heavyMaxRounds, 3);
+    assert.equal(config.council.passRule, "verdict");
+    assert.equal(config.council.maxRounds, 2);
+    assert.equal(config.council.heavyMaxRounds, 2);
+    assert.equal(config.budgets.councilRounds, 2);
+    assert.deepEqual(
+      config.council.members.map((m) => m.model),
+      ["claude-opus-5-6", "gpt-6.3-astra", "gemini-4-neon"]
+    );
+    assert.ok(config.council.members.every((m) => typeof m.lens === "string" && m.lens.length > 10));
+    assert.equal(new Set(config.council.members.map((m) => m.lens)).size, 3);
     assert.match(config.council.members.find((m) => m.provider === "codex").calibration, /minor/);
 
     const { run } = councilReadyRun("heavy", { heavy: true });
     const contract = JSON.parse(fs.readFileSync(run.contractPath, "utf8"));
-    assert.equal(contract.council.maxRounds, 3);
+    assert.equal(contract.council.maxRounds, 2);
+    assert.equal(contract.budgets.councilRounds, 2);
     assert.equal(contract.council.heavy, true);
+    assert.equal(getStatus(run.runDir).budgetsLimit.councilRounds, 2);
   });
 
-  it("passes a converged round despite one low score, and requires --majors", () => {
-    const { repo, run } = councilReadyRun("converge");
+  it("supports immediate Round 1 early exit, single-lens --light-check, and +1 reviewer verdict", () => {
+    // 1. Clean Round 1 exits immediately (no Round 2 needed).
+    const { repo: cleanRepo, run: cleanRun } = councilReadyRun("verdict-r1-exit");
+    const r1Clean = recordCouncil(cleanRun.runDir, {
+      repoDir: cleanRepo,
+      verdicts: { "Claude Opus 5.6": "approve", "GPT 6.3 Astra": "approve", "Gemini 4 Neon": "approve" },
+      blockers: 0,
+      majors: 0,
+    });
+    assert.equal(r1Clean.ok, true);
+    assert.equal(r1Clean.passed, true);
+    assert.equal(r1Clean.nextAction, "proceed-to-pr-open");
+    recordMandatoryProofs(cleanRun, cleanRepo);
+    assert.equal(gatePhase(cleanRun.runDir, "pr-open", { repoDir: cleanRepo }).ok, true);
+
+    // 2. Round 1 --light-check rejects multi-lens requests or blockers, accepts single-lens localized major.
+    const { repo: lightRepo, run: lightRun } = councilReadyRun("verdict-light-check");
+    const badLight = recordCouncil(lightRun.runDir, {
+      repoDir: lightRepo,
+      verdicts: { "Claude Opus 5.6": "request-changes", "GPT 6.3 Astra": "request-changes", "Gemini 4 Neon": "approve" },
+      blockers: 0,
+      majors: 2,
+      lightCheck: true,
+    });
+    assert.equal(badLight.ok, false);
+    assert.match(badLight.errors[0], /at most 1 requesting changes/);
+
+    const okLight = recordCouncil(lightRun.runDir, {
+      repoDir: lightRepo,
+      verdicts: { "Claude Opus 5.6": "approve", "GPT 6.3 Astra": "request-changes", "Gemini 4 Neon": "approve" },
+      blockers: 0,
+      majors: 1,
+      lightCheck: true,
+    });
+    assert.equal(okLight.ok, true);
+    assert.equal(okLight.passed, true);
+    assert.equal(okLight.nextAction, "apply-followup-fixes");
+
+    commitAndVerify(lightRepo, lightRun, "light-fix");
+    const lightPass = recordCouncilFollowup(lightRun.runDir, {
+      repoDir: lightRepo,
+      reviewer: "GPT 6.3 Astra",
+      verdict: "approve",
+      notes: "fix hunk verified clean",
+    });
+    assert.equal(lightPass.ok, true);
+    assert.equal(lightPass.passed, true);
+    assert.equal(lightPass.nextAction, "proceed-to-pr-open");
+
+    // 3. Light fix-check returning request-changes pauses and escalates instead of opening PR.
+    const { repo: escRepo, run: escRun } = councilReadyRun("verdict-light-escalate");
+    recordCouncil(escRun.runDir, {
+      repoDir: escRepo,
+      verdicts: { "Claude Opus 5.6": "approve", "GPT 6.3 Astra": "request-changes", "Gemini 4 Neon": "approve" },
+      blockers: 0,
+      majors: 1,
+      lightCheck: true,
+    });
+    commitAndVerify(escRepo, escRun, "bad-fix");
+    const lightFail = recordCouncilFollowup(escRun.runDir, {
+      repoDir: escRepo,
+      reviewer: "GPT 6.3 Astra",
+      verdict: "request-changes",
+      notes: "fix introduced null deref",
+    });
+    assert.equal(lightFail.ok, true);
+    assert.equal(lightFail.passed, false);
+    assert.equal(lightFail.nextAction, "escalate-to-user");
+    assert.equal(getStatus(escRun.runDir).phase, "paused");
+    recordMandatoryProofs(escRun, escRepo);
+    assert.equal(gatePhase(escRun.runDir, "pr-open", { repoDir: escRepo }).ok, false);
+  });
+
+  it("rejects recording a council round on an unverified HEAD", () => {
+    const { repo, run } = councilReadyRun("unverified-council");
+    fs.writeFileSync(path.join(repo, "widget.js"), 'export const widget = "unverified";\n', "utf8");
+    git(["add", "widget.js"], repo);
+    git(["commit", "-m", "fix: unverified change"], repo);
+
+    const res = recordCouncil(run.runDir, {
+      repoDir: repo,
+      verdicts: { A: "approve", B: "approve", C: "approve" },
+      blockers: 0,
+      majors: 0,
+    });
+    assert.equal(res.ok, false);
+    assert.match(res.errors.join("\n"), /crucible verify/);
+  });
+
+  it("passes a converged round despite one low score, and requires --majors (legacy convergence)", () => {
+    const { repo, run } = councilReadyRun("converge", { passRule: "convergence" });
     const missing = recordCouncil(run.runDir, {
       repoDir: repo,
       scores: { A: 9, B: 8, C: 9 },
@@ -409,11 +570,12 @@ describe("crucible", () => {
     assert.equal(r2.passed, true);
     assert.equal(r2.medianScore, 9);
     assert.equal(r2.nextAction, "proceed-to-pr-open");
+    recordMandatoryProofs(run, repo);
     assert.equal(gatePhase(run.runDir, "pr-open", { repoDir: repo }).ok, true);
   });
 
-  it("rejects a majority of low scores when no fix-hunk majors explain them", () => {
-    const { repo, run } = councilReadyRun("majority");
+  it("rejects a majority of low scores when no fix-hunk majors explain them (legacy convergence)", () => {
+    const { repo, run } = councilReadyRun("majority", { passRule: "convergence" });
     const r1 = recordCouncil(run.runDir, { repoDir: repo, scores: { A: 8, B: 8, C: 9 }, blockers: 0, majors: 0 });
     assert.equal(r1.passed, false);
   });
@@ -422,7 +584,7 @@ describe("crucible", () => {
     const { repo, run } = councilReadyRun("followup");
     const early = recordCouncil(run.runDir, {
       repoDir: repo,
-      scores: { A: 8, B: 8, C: 8 },
+      verdicts: { A: "request-changes", B: "approve", C: "approve" },
       blockers: 0,
       majors: 0,
       fixMajors: 1,
@@ -430,11 +592,16 @@ describe("crucible", () => {
     assert.equal(early.ok, false);
     assert.match(early.errors[0], /previous round/);
 
-    recordCouncil(run.runDir, { repoDir: repo, scores: { A: 8, B: 7, C: 8 }, blockers: 0, majors: 2 });
+    recordCouncil(run.runDir, {
+      repoDir: repo,
+      verdicts: { A: "request-changes", B: "request-changes", C: "approve" },
+      blockers: 0,
+      majors: 2,
+    });
     commitAndVerify(repo, run, "v2");
     const r2 = recordCouncil(run.runDir, {
       repoDir: repo,
-      scores: { A: 8, B: 8, C: 8 },
+      verdicts: { A: "approve", B: "request-changes", C: "approve" },
       blockers: 0,
       majors: 0,
       fixMajors: 1,
@@ -447,19 +614,296 @@ describe("crucible", () => {
 
     assert.equal(recordCouncilFollowup(run.runDir, { repoDir: repo }).ok, false);
     commitAndVerify(repo, run, "v3");
-    const done = recordCouncilFollowup(run.runDir, { repoDir: repo, notes: "guarded the new branch" });
+    const done = recordCouncilFollowup(run.runDir, {
+      repoDir: repo,
+      reviewer: "B",
+      verdict: "approve",
+      notes: "guarded the new branch",
+    });
     assert.equal(done.ok, true);
     assert.equal(recordCouncilFollowup(run.runDir, { repoDir: repo }).ok, false);
+    recordMandatoryProofs(run, repo);
     assert.equal(gatePhase(run.runDir, "pr-open", { repoDir: repo }).ok, true);
     const status = getStatus(run.runDir);
     assert.equal(status.councilRounds, 2);
     assert.equal(status.budgetsUsed.councilRounds, 2);
   });
 
+  it("supports quick tier with roles.quickReviewer while keeping TLA+, E2E, and --ui audit proofs mandatory", () => {
+    const repo = makeTempRepo(tmp, "tiers-repo");
+    fs.writeFileSync(
+      process.env.CRUCIBLE_CONFIG,
+      JSON.stringify({
+        defaults: {
+          roles: {
+            quickReviewer: {
+              name: "GPT 6.3 Astra",
+              provider: "codex",
+              model: "gpt-6.3-astra",
+              options: { reasoningEffort: "high" },
+            },
+            uiImplementer: {
+              name: "Claude Opus 5.6",
+              provider: "claudeAgent",
+              model: "claude-opus-5-6",
+              options: { effort: "high" },
+            },
+          },
+        },
+      }),
+      "utf8"
+    );
+
+    const run = initRun({ slug: "quick-ui", repoDir: repo });
+    fillValidSpec(run.specPath);
+
+    const badTier = signRun(run.runDir, { tier: "turbo" });
+    assert.equal(badTier.ok, false);
+
+    const signed = signRun(run.runDir, { tier: "quick", ui: true });
+    assert.equal(signed.ok, true);
+    assert.equal(signed.tier, "quick");
+    assert.equal(signed.contract.council.specCouncil, "never");
+    assert.equal(signed.contract.council.maxRounds, 1);
+    assert.equal(signed.contract.budgets.councilRounds, 1);
+    assert.deepEqual(
+      signed.contract.council.members.map((m) => m.name),
+      ["GPT 6.3 Astra"]
+    );
+    assert.equal(signed.contract.roles.uiImplementer.model, "claude-opus-5-6");
+    assert.equal(signed.contract.proofs.tla, true);
+    assert.equal(signed.contract.proofs.e2e, true);
+    assert.equal(signed.contract.proofs.uiAudit, "always");
+
+    commitAndVerify(repo, run, "ui-v1");
+    assert.equal(recordTidy(run.runDir, { repoDir: repo }).ok, true);
+    assert.equal(gatePhase(run.runDir, "council", { repoDir: repo }).ok, true);
+    assert.equal(
+      recordCouncil(run.runDir, {
+        repoDir: repo,
+        verdicts: { "GPT 6.3 Astra": "approve" },
+        blockers: 0,
+        majors: 0,
+      }).passed,
+      true
+    );
+
+    // TLA+ proof requires a .tla model in formal/ (or an existing explicit --artifact).
+    const noModel = recordProof(run.runDir, { repoDir: repo, kind: "tla", summary: "checked" });
+    assert.equal(noModel.ok, false);
+    assert.match(noModel.errors[0], /\.tla/);
+
+    const missingArtifact = recordProof(run.runDir, {
+      repoDir: repo,
+      kind: "tla",
+      artifact: "formal/missing.tla",
+      summary: "checked",
+    });
+    assert.equal(missingArtifact.ok, false);
+    assert.match(missingArtifact.errors[0], /not found/);
+
+    // Record TLA+ and E2E -> pr-open still blocks because --ui requires ui-audit.
+    recordMandatoryProofs(run, repo);
+    const missingUi = gatePhase(run.runDir, "pr-open", { repoDir: repo });
+    assert.equal(missingUi.ok, false);
+    assert.match(missingUi.errors.join("\n"), /UI\/UX/);
+
+    const uiProof = recordProof(run.runDir, {
+      repoDir: repo,
+      kind: "ui-audit",
+      summary: "Audited desktop/phone/320px across all pages; applied spacing quick wins and subtle spring transition",
+    });
+    assert.equal(uiProof.ok, true);
+    assert.equal(gatePhase(run.runDir, "pr-open", { repoDir: repo }).ok, true);
+
+    const status = getStatus(run.runDir);
+    assert.equal(status.tier, "quick");
+    assert.equal(status.proofs.tla.status, "passed");
+    assert.equal(status.proofs.e2e.status, "passed");
+    assert.equal(status.proofs.uiAudit.status, "passed");
+  });
+
+  it("supports sign --tier and record-proof through the CLI binary", () => {
+    const repo = makeTempRepo(tmp, "cli-proof-repo");
+    const initOut = JSON.parse(
+      execFileSync(process.execPath, [CLI, "init", "cli-proofs", "--repo", repo], { encoding: "utf8" })
+    );
+    fillValidSpec(initOut.specPath);
+
+    const signOut = JSON.parse(
+      execFileSync(process.execPath, [CLI, "sign", initOut.runDir, "--tier", "quick", "--ui"], { encoding: "utf8" })
+    );
+    assert.equal(signOut.ok, true);
+    assert.equal(signOut.tier, "quick");
+
+    fs.writeFileSync(path.join(initOut.formalDir, "cli.tla"), "---- MODULE cli ----\n====\n", "utf8");
+    const tlaOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [CLI, "record-proof", initOut.runDir, "--repo", repo, "--kind", "tla", "--summary", "TLC 128 states, 0 violations"],
+        { encoding: "utf8" }
+      )
+    );
+    assert.equal(tlaOut.ok, true);
+    assert.equal(path.basename(tlaOut.proof.artifact), "cli.tla");
+  });
+
+  it("allows pending-parent CI on stacked runs only and computes topological merge-order waves", () => {
+    const apiRepo = makeTempRepo(tmp, "stack-api");
+    const webRepo = makeTempRepo(tmp, "stack-web");
+
+    const solo = initRun({ slug: "solo-api", repoDir: apiRepo, group: "sprint-1" });
+    const stackA = initRun({ slug: "stack-a", repoDir: webRepo, branch: "feat/stack-a", group: "sprint-1" });
+    const stackB = initRun({
+      slug: "stack-b",
+      repoDir: webRepo,
+      base: "feat/stack-a",
+      branch: "feat/stack-b",
+      dependsOn: "stack-a",
+      group: "sprint-1",
+    });
+    const stackC = initRun({
+      slug: "stack-c",
+      repoDir: webRepo,
+      base: "feat/stack-b",
+      branch: "feat/stack-c",
+      dependsOn: stackB.runDir,
+      group: "sprint-1",
+    });
+    initRun({ slug: "other-run", repoDir: apiRepo, group: "other" });
+
+    // Standalone run must reject pending-parent CI.
+    assert.equal(recordCi(solo.runDir, { repoDir: apiRepo, status: "pending-parent" }).ok, false);
+
+    // Stacked child can pass pr-ready with pending-parent CI on HEAD.
+    fillValidSpec(stackB.specPath);
+    assert.equal(signRun(stackB.runDir, { tier: "quick" }).ok, true);
+    commitAndVerify(webRepo, stackB, "stack-b-v1");
+    assert.equal(recordTidy(stackB.runDir, { repoDir: webRepo }).ok, true);
+    assert.equal(gatePhase(stackB.runDir, "council", { repoDir: webRepo }).ok, true);
+    assert.equal(
+      recordCouncil(stackB.runDir, {
+        repoDir: webRepo,
+        verdicts: { "Claude Opus 5.6": "approve" },
+        blockers: 0,
+        majors: 0,
+      }).passed,
+      true
+    );
+    recordMandatoryProofs(stackB, webRepo);
+    assert.equal(gatePhase(stackB.runDir, "pr-open", { repoDir: webRepo }).ok, true);
+    recordPr(stackB.runDir, { url: "https://github.com/org/web/pull/626" });
+    assert.equal(recordCi(stackB.runDir, { repoDir: webRepo, status: "pending-parent" }).ok, true);
+    assert.equal(gatePhase(stackB.runDir, "pr-ready", { repoDir: webRepo }).ok, true);
+
+    const order = getMergeOrder({ group: "sprint-1" });
+    assert.equal(order.ok, true);
+    assert.equal(order.totalRuns, 4);
+    assert.deepEqual(
+      order.waves.map((w) => w.map((r) => r.slug)),
+      [["solo-api", "stack-a"], ["stack-b"], ["stack-c"]]
+    );
+
+    // CLI merge-order works with --group.
+    const cliOrder = JSON.parse(
+      execFileSync(process.execPath, [CLI, "merge-order", "--group", "sprint-1"], { encoding: "utf8" })
+    );
+    assert.equal(cliOrder.ok, true);
+    assert.equal(cliOrder.waves.length, 3);
+
+    // Cycle detection rejects circular dependencies cleanly.
+    const cycA = initRun({ slug: "cyc-a", repoDir: apiRepo, dependsOn: "cyc-b", group: "cyc" });
+    initRun({ slug: "cyc-b", repoDir: apiRepo, dependsOn: cycA.contract.slug, group: "cyc" });
+    const cyclic = getMergeOrder({ group: "cyc" });
+    assert.equal(cyclic.ok, false);
+    assert.equal(cyclic.cycle.length, 2);
+  });
+
+  it("archives finished runs and hides them from default status and merge-order listings", () => {
+    const { repo, run } = councilReadyRun("archivable", { tier: "quick" });
+    assert.equal(archiveRun(run.runDir).ok, false);
+
+    assert.equal(
+      recordCouncil(run.runDir, {
+        repoDir: repo,
+        verdicts: { "Claude Opus 5.6": "approve" },
+        blockers: 0,
+        majors: 0,
+      }).passed,
+      true
+    );
+    recordMandatoryProofs(run, repo);
+    assert.equal(gatePhase(run.runDir, "pr-open", { repoDir: repo }).ok, true);
+    recordPr(run.runDir, { url: "https://github.com/org/repo/pull/99" });
+    assert.equal(gatePhase(run.runDir, "done", { repoDir: repo }).ok, true);
+
+    const archived = JSON.parse(
+      execFileSync(process.execPath, [CLI, "archive", run.runDir], { encoding: "utf8" })
+    );
+    assert.equal(archived.ok, true);
+    assert.equal(archived.archived, true);
+    assert.equal(listRuns().length, 0);
+    assert.equal(listRuns({ includeArchived: true }).length, 1);
+    assert.equal(getMergeOrder().totalRuns, 0);
+  });
+
+  it("emits a read-only friction report for retro only when a run encountered real friction", () => {
+    // Smooth run: 1 passing round, no rebuttals, no CI/watch pushes -> hasFriction false.
+    const { repo: smoothRepo, run: smoothRun } = councilReadyRun("smooth-run", { tier: "quick" });
+    assert.equal(
+      recordCouncil(smoothRun.runDir, {
+        repoDir: smoothRepo,
+        verdicts: { "Claude Opus 5.6": "approve" },
+        blockers: 0,
+        majors: 0,
+      }).passed,
+      true
+    );
+    const smoothRetro = getRetroReport(smoothRun.runDir);
+    assert.equal(smoothRetro.hasFriction, false);
+    assert.match(smoothRetro.message, /no retro needed/i);
+
+    // Friction run: 2 rounds + hotspot + rebuttal + CI fix push -> hasFriction true.
+    const { repo: roughRepo, run: roughRun } = councilReadyRun("rough-run");
+    recordCouncil(roughRun.runDir, {
+      repoDir: roughRepo,
+      verdicts: { A: "request-changes", B: "request-changes", C: "approve" },
+      blockers: 0,
+      majors: 1,
+      areas: "src/auth.ts",
+    });
+    commitAndVerify(roughRepo, roughRun, "v2");
+    recordCouncil(roughRun.runDir, {
+      repoDir: roughRepo,
+      verdicts: { A: "request-changes", B: "request-changes", C: "approve" },
+      blockers: 0,
+      majors: 1,
+      areas: "src/auth.ts",
+    });
+    fs.appendFileSync(roughRun.rebuttalsPath, "- Rejected speculative caching suggestion\n", "utf8");
+    checkBudget(roughRun.runDir, "ci", { consume: true });
+
+    const roughRetro = JSON.parse(
+      execFileSync(process.execPath, [CLI, "retro", roughRun.runDir], { encoding: "utf8" })
+    );
+    assert.equal(roughRetro.hasFriction, true);
+    assert.equal(roughRetro.signals.multiRoundCouncil, true);
+    assert.deepEqual(roughRetro.signals.hotspots, ["src/auth.ts"]);
+    assert.equal(roughRetro.signals.ciFixPushes, 1);
+    assert.equal(roughRetro.signals.hasRebuttals, true);
+    assert.equal(roughRetro.artifacts.rebuttals, roughRun.rebuttalsPath);
+  });
+
   it("requires a redesign note when the same area fails two rounds running", () => {
-    const { repo, run } = councilReadyRun("hotspot");
+    const { repo, run } = councilReadyRun("hotspot", { maxRounds: 3 });
     const round = (areas) =>
-      recordCouncil(run.runDir, { repoDir: repo, scores: { A: 8, B: 8, C: 8 }, blockers: 0, majors: 1, areas });
+      recordCouncil(run.runDir, {
+        repoDir: repo,
+        verdicts: { A: "request-changes", B: "request-changes", C: "approve" },
+        blockers: 0,
+        majors: 1,
+        areas,
+      });
 
     assert.deepEqual(round("app/player.tsx,lib/a.ts").hotspots, []);
     commitAndVerify(repo, run, "v2");
@@ -525,6 +969,196 @@ describe("crucible", () => {
     const statusOut = JSON.parse(execFileSync(process.execPath, [CLI, "status", "--all"], { encoding: "utf8" }));
     assert.equal(statusOut.runs.length, 1);
     assert.equal(statusOut.runs[0].slug, "cli-smoke");
+  });
+
+  it("runs contract.verify commands when `crucible verify` is called without `-- <cmd>` and fails fast", () => {
+    const repo = makeTempRepo(tmp, "configured-verify-repo");
+    const marker = path.join(tmp, "verify-ran.txt");
+    fs.writeFileSync(
+      path.join(repo, ".crucible.json"),
+      JSON.stringify({
+        verify: [
+          `${JSON.stringify(process.execPath)} -e "require('node:fs').appendFileSync(process.argv[1], 'step1\\n')" ${JSON.stringify(marker)}`,
+          `${JSON.stringify(process.execPath)} -e "require('node:fs').appendFileSync(process.argv[1], 'step2\\n')" ${JSON.stringify(marker)}`,
+        ],
+      }),
+      "utf8"
+    );
+    git(["add", ".crucible.json"], repo);
+    git(["commit", "-m", "chore: configure verify"], repo);
+
+    const initOut = JSON.parse(
+      execFileSync(process.execPath, [CLI, "init", "cfg-verify", "--repo", repo], { encoding: "utf8" })
+    );
+    const verifyOut = JSON.parse(
+      execFileSync(process.execPath, [CLI, "verify", initOut.runDir, "--repo", repo], { encoding: "utf8" })
+    );
+    assert.equal(verifyOut.ok, true);
+    assert.equal(verifyOut.commands.length, 2);
+    assert.equal(fs.readFileSync(marker, "utf8"), "step1\nstep2\n");
+
+    // Fail-fast: a failing first step must prevent the second step from running and clear verifiedSha.
+    const marker2 = path.join(tmp, "verify-fail.txt");
+    const contract = JSON.parse(fs.readFileSync(initOut.contractPath, "utf8"));
+    contract.verify = [
+      `${JSON.stringify(process.execPath)} -e "process.exit(2)"`,
+      `${JSON.stringify(process.execPath)} -e "require('node:fs').writeFileSync(process.argv[1], 'ran')" ${JSON.stringify(marker2)}`,
+    ];
+    fs.writeFileSync(initOut.contractPath, JSON.stringify(contract, null, 2), "utf8");
+
+    let failedStatus = 0;
+    try {
+      execFileSync(process.execPath, [CLI, "verify", initOut.runDir, "--repo", repo], { encoding: "utf8" });
+    } catch (err) {
+      failedStatus = err.status;
+    }
+    assert.equal(failedStatus, 2);
+    assert.equal(fs.existsSync(marker2), false);
+    assert.equal(getStatus(initOut.runDir).verifiedSha, null);
+
+    // Empty contract.verify without `-- <cmd>` must fail with a clear error.
+    contract.verify = [];
+    fs.writeFileSync(initOut.contractPath, JSON.stringify(contract, null, 2), "utf8");
+    let emptyErr = "";
+    try {
+      execFileSync(process.execPath, [CLI, "verify", initOut.runDir, "--repo", repo], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      emptyErr = err.stderr;
+    }
+    assert.match(emptyErr, /contract\.verify is empty/);
+  });
+
+  it("cleans up the lock and child process group on SIGTERM", async () => {
+    if (process.platform === "win32") return;
+    const pidFile = path.join(tmp, "grandchild.pid");
+    const child = spawn(
+      process.execPath,
+      [
+        CLI,
+        "lock",
+        "--",
+        "sh",
+        "-c",
+        `sleep 30 & echo $! > ${JSON.stringify(pidFile)}; wait`,
+      ],
+      { env: process.env, stdio: "ignore" }
+    );
+
+    const deadline = Date.now() + 3000;
+    while (!fs.existsSync(pidFile) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const grandchildPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+
+    child.kill("SIGTERM");
+    await new Promise((resolve) => child.on("close", resolve));
+    // Give the kernel a brief moment to reap the signaled grandchild.
+    await new Promise((r) => setTimeout(r, 100));
+
+    assert.equal(fs.existsSync(process.env.CRUCIBLE_LOCK_DIR), false);
+    let alive = true;
+    try {
+      process.kill(grandchildPid, 0);
+    } catch (err) {
+      if (err.code === "ESRCH") alive = false;
+    }
+    assert.equal(alive, false, `Expected grandchild PID ${grandchildPid} to be terminated`);
+  });
+
+  it("keeps DEFAULT_CONFIG, contract.json, and state.json aligned with schemas/*.json", () => {
+    const schemasDir = path.resolve(__dirname, "..", "schemas");
+    const loadSchema = (name) => JSON.parse(fs.readFileSync(path.join(schemasDir, name), "utf8"));
+
+    function validate(schema, value, root = schema, at = "$") {
+      if (schema.$ref) {
+        const target = schema.$ref
+          .replace(/^#\//, "")
+          .split("/")
+          .reduce((acc, k) => acc[k], root);
+        validate(target, value, root, at);
+        return;
+      }
+      if (schema.allOf) {
+        for (const sub of schema.allOf) validate(sub, value, root, at);
+      }
+      if ("const" in schema) assert.deepEqual(value, schema.const, `${at}: const mismatch`);
+      if (schema.enum) assert.ok(schema.enum.includes(value), `${at}: ${JSON.stringify(value)} not in enum`);
+      if (schema.type) {
+        const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+        const actual = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+        const ok = types.some((t) => (t === "integer" ? Number.isInteger(value) : actual === t));
+        assert.ok(ok, `${at}: expected ${types.join("|")}, got ${actual}`);
+      }
+      if (typeof value === "number") {
+        if ("minimum" in schema) assert.ok(value >= schema.minimum, `${at}: below minimum`);
+        if ("maximum" in schema) assert.ok(value <= schema.maximum, `${at}: above maximum`);
+      }
+      if (Array.isArray(value) && schema.items) {
+        value.forEach((item, i) => validate(schema.items, item, root, `${at}[${i}]`));
+      }
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        for (const req of schema.required || []) {
+          assert.ok(req in value, `${at}: missing required property "${req}"`);
+        }
+        const props = schema.properties || {};
+        if (schema.additionalProperties === false && !schema.allOf) {
+          for (const key of Object.keys(value)) {
+            assert.ok(key in props, `${at}: unexpected property "${key}"`);
+          }
+        }
+        for (const [key, sub] of Object.entries(props)) {
+          if (key in value) validate(sub, value[key], root, `${at}.${key}`);
+        }
+      }
+    }
+
+    validate(loadSchema("config.schema.json"), DEFAULT_CONFIG);
+    validate(loadSchema("config.schema.json"), {
+      ...DEFAULT_CONFIG,
+      roles: {
+        quickReviewer: { name: "GPT 6.3 Astra", provider: "codex", model: "gpt-6.3-astra" },
+        uiImplementer: { name: "Claude Opus 5.6", provider: "claudeAgent", model: "claude-opus-5-6" },
+      },
+    });
+
+    const { repo, run } = councilReadyRun("schema-check", { ui: true });
+    recordMandatoryProofs(run, repo);
+    recordProof(run.runDir, { repoDir: repo, kind: "ui-audit", summary: "All pages audited" });
+    recordCouncil(run.runDir, {
+      repoDir: repo,
+      verdicts: { "Claude Opus 5.6": "request-changes", "GPT 6.3 Astra": "request-changes", "Gemini 4 Neon": "approve" },
+      blockers: 0,
+      majors: 1,
+      areas: "widget.js",
+    });
+    commitAndVerify(repo, run, "v2");
+    recordCouncil(run.runDir, {
+      repoDir: repo,
+      verdicts: { "Claude Opus 5.6": "approve", "GPT 6.3 Astra": "request-changes", "Gemini 4 Neon": "approve" },
+      blockers: 0,
+      majors: 0,
+      fixMajors: 1,
+      areas: "widget.js",
+    });
+    commitAndVerify(repo, run, "v3");
+    recordCouncilFollowup(run.runDir, {
+      repoDir: repo,
+      reviewer: "GPT 6.3 Astra",
+      verdict: "approve",
+      notes: "closed fix-hunk major",
+    });
+
+    recordPr(run.runDir, { url: "https://github.com/org/repo/pull/77" });
+    recordCi(run.runDir, { repoDir: repo, status: "green" });
+    gatePhase(run.runDir, "done", { repoDir: repo });
+    archiveRun(run.runDir);
+
+    validate(loadSchema("contract.schema.json"), JSON.parse(fs.readFileSync(run.contractPath, "utf8")));
+    validate(loadSchema("state.schema.json"), JSON.parse(fs.readFileSync(run.statePath, "utf8")));
   });
 
   it("formats PR attention buckets via report.jq and excludes drafts", () => {

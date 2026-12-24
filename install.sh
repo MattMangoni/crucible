@@ -22,6 +22,8 @@ chmod +x "$DIR/bin/crucible.mjs"
 link "$DIR/bin/crucible.mjs" "$HOME/.local/bin/crucible"
 link "$DIR/skills/crucible" "$HOME/.agents/skills/crucible"
 link "$DIR/skills/crucible" "$HOME/.claude/skills/crucible"
+link "$DIR/skills/crucible" "$HOME/.gemini/config/skills/crucible"
+link "$DIR/skills/crucible" "$HOME/.codex/skills/crucible"
 
 echo "Done. Ensure ~/.local/bin is in your PATH."
 echo "Optional user config: ~/.config/crucible/config.json"

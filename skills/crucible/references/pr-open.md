@@ -34,17 +34,17 @@ Verify every pre-flight condition (stop and report the first failure; never fix 
      2. **How to test:** the simplest concrete steps (dev command, ports/URLs, what to click or verify).
      3. **Stack note** (if stacked on another PR): explicitly name the parent PR/branch.
      4. **Issue/ticket link** (when `contract.ticket` is set).
-     5. **Council review table** (from Phase 4):
+     5. **Council review table** (from Phase 4, using the member names and lenses from `contract.council.members`):
         ```markdown
         ## Council review
 
-        Rounds: 2
+        Rounds: 2 (+1 fix check)
 
-        | Member | Round 1 | Round 2 |
-        | --- | --- | --- |
-        | Claude Opus 5.5 | 8/10 | 9/10 |
-        | GPT 6.2 Sol | 9/10 | 10/10 |
-        | Gemini 4 Neon | 8/10 | 9/10 |
+        | Member | Lens | Round 1 | Round 2 | Fix check |
+        | --- | --- | --- | --- | --- |
+        | <Member A> | Spec & UX | 1 major | APPROVE | — |
+        | <Member B> | State, Safety & Edge Cases | 2 majors | 1 fix-hunk major | APPROVE |
+        | <Member C> | Architecture & Regressions | APPROVE | APPROVE | — |
         ```
 4. Link the PR to the thread (`link_pull_request` if not already linked by `pull_request_create`) and record it in Crucible state:
    ```sh
@@ -65,6 +65,11 @@ Verify every pre-flight condition (stop and report the first failure; never fix 
      ```sh
      crucible record-ci <run-dir> --status green
      ```
+   - **Stacked PRs where CI only triggers on the default branch:** if `contract.dependsOn` is set, the PR targets a parent branch that has not merged yet, and zero checks failed (CI simply does not trigger until the parent merges), record:
+     ```sh
+     crucible record-ci <run-dir> --status pending-parent
+     ```
+     Note explicitly in your update that CI will run once the parent PR lands.
    - If `contract.pr.markReadyOnGreen` is `true` (default in Crucible runs):
      ```sh
      crucible gate <run-dir> pr-ready

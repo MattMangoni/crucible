@@ -2,6 +2,7 @@
 
 - **Run ID:** <slug>
 - **Repository:** <repo>
+- **Tier:** <tier>
 - **Base ref:** <base>
 - **Branch:** <branch>
 - **Ticket:** <ticket-url-or-none>
@@ -33,8 +34,11 @@
 
 ## Verification Plan
 
-<!-- Exact lint, typecheck, and test commands to run under `crucible verify`. -->
--
+<!-- Exact commands and mandatory proofs for this run. -->
+- **Lint / Typecheck / Unit:**
+- **Formal Verification (TLA+):** model in `<run-dir>/formal/` (invariants, transitions, model checker)
+- **End-to-End Tests:** full-flow E2E scenarios (local/test env only, never production)
+- **UI/UX & Motion Audit (if UI touched):** pages, viewports, mockup comparison, polish/quick wins, subtle animations (plus chosen prototype, if any)
 
 ## Spec Council Notes
 
@@ -45,8 +49,8 @@
 
 <!-- Confirmed during grilling; mirrored in contract.json. Hard invariants: never merge, never force-push. -->
 - Branch & commits: authorized
-- Tidy & multi-model council loop: authorized (max 5 rounds, 3 when signed `--heavy`)
-- Open draft PR & fix CI failures: authorized (max 3 CI-fix pushes)
+- Tidy & multi-model council loop: authorized (per `contract.council.maxRounds`)
+- Open draft PR & fix CI failures: authorized (per `contract.budgets.ciFixPushes`)
 - Mark PR ready when CI is green & council passed: authorized
-- Watch PR & handle review comments: authorized (max 5 watch pushes)
+- Watch PR & handle review comments: authorized (per `contract.budgets.prWatchPushes`)
 - Pause & escalate to user on: product/scope changes, architectural disagreements, non-trivial merge conflicts, or any exhausted budget.

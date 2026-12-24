@@ -26,6 +26,8 @@
       }
     },
     "council": { "$ref": "#/$defs/council" },
+    "roles": { "$ref": "#/$defs/roles" },
+    "proofs": { "$ref": "#/$defs/proofs" },
     "budgets": { "$ref": "#/$defs/budgets" },
     "pr": { "$ref": "#/$defs/pr" },
     "verify": {
@@ -35,45 +37,56 @@
     "hooks": { "$ref": "#/$defs/hooks" }
   },
   "$defs": {
+    "councilMember": {
+      "type": "object",
+      "required": ["name", "model"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "provider": { "type": "string" },
+        "model": { "type": "string" },
+        "options": { "type": "object" },
+        "lens": {
+          "type": "string",
+          "description": "Primary review focus assigned to this member so council reviewers cover distinct angles instead of overlapping."
+        },
+        "minScore": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 10,
+          "description": "Optional per-member passing score threshold overriding council.minScore."
+        },
+        "calibration": {
+          "type": "string",
+          "description": "Optional per-member review instructions appended to this member's council prompt."
+        }
+      }
+    },
     "council": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "members": {
           "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["name", "model"],
-            "additionalProperties": false,
-            "properties": {
-              "name": { "type": "string" },
-              "provider": { "type": "string" },
-              "model": { "type": "string" },
-              "options": { "type": "object" },
-              "minScore": {
-                "type": "number",
-                "minimum": 1,
-                "maximum": 10,
-                "description": "Optional per-member passing score threshold overriding council.minScore."
-              },
-              "calibration": {
-                "type": "string",
-                "description": "Optional per-member review instructions appended to this member's council prompt."
-              }
-            }
-          }
+          "items": { "$ref": "#/$defs/councilMember" }
         },
         "minScore": { "type": "number", "minimum": 1, "maximum": 10 },
         "maxRounds": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "quickMaxRounds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5,
+          "description": "Round cap for quick runs, applied by `crucible sign --tier quick`."
+        },
         "heavyMaxRounds": {
           "type": "integer",
           "minimum": 1,
           "maximum": 10,
-          "description": "Round cap for UI-heavy or large changes, applied by `crucible sign --heavy`."
+          "description": "Round cap for UI-heavy or large changes, applied by `crucible sign --tier heavy` (or `--heavy`)."
         },
         "passRule": {
-          "enum": ["convergence", "scores"],
-          "description": "convergence: 0 blockers, 0 accepted majors outside the latest fix hunks, median score >= minScore (waived while fix-hunk majors await a follow-up). scores: 0 blockers and every member >= its minScore."
+          "enum": ["verdict", "convergence", "scores"],
+          "description": "verdict (default): binary APPROVE/REQUEST_CHANGES + 0 accepted blockers & majors, with early exit at Round 1 and optional +1 light fix-check. convergence / scores: legacy numeric score rules."
         },
         "hotspotRounds": {
           "type": "integer",
@@ -82,9 +95,41 @@
         },
         "renderCheck": {
           "enum": ["always", "auto", "never"],
-          "description": "Drive the app at desktop, phone, and 320px viewports before each council round (auto: only when the diff touches UI)."
+          "description": "Drive affected screens at desktop, phone, and 320px viewports before each council round (auto: only when the diff touches UI)."
         },
         "specCouncil": { "enum": ["always", "auto", "never"] }
+      }
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "quickReviewer": {
+          "$ref": "#/$defs/councilMember",
+          "description": "Optional model used as the single targeted reviewer on `--tier quick` runs."
+        },
+        "uiImplementer": {
+          "$ref": "#/$defs/councilMember",
+          "description": "Optional model delegated to implement UI components and styling changes."
+        }
+      }
+    },
+    "proofs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tla": {
+          "type": "boolean",
+          "description": "Require TLA+ formal verification recorded before PR open (default: true on all tiers)."
+        },
+        "e2e": {
+          "type": "boolean",
+          "description": "Require complete end-to-end test proof recorded before PR open (default: true on all tiers)."
+        },
+        "uiAudit": {
+          "enum": ["always", "auto", "never"],
+          "description": "Require full-page UI/UX and subtle-animation audit (auto: required when UI is touched / signed with --ui)."
+        }
       }
     },
     "budgets": {
@@ -129,6 +174,8 @@
       "additionalProperties": false,
       "properties": {
         "council": { "$ref": "#/$defs/council" },
+        "roles": { "$ref": "#/$defs/roles" },
+        "proofs": { "$ref": "#/$defs/proofs" },
         "budgets": { "$ref": "#/$defs/budgets" },
         "pr": { "$ref": "#/$defs/pr" },
         "verify": {

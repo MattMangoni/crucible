@@ -15,6 +15,14 @@
     "verifiedSha": { "type": ["string", "null"] },
     "verifiedClean": { "type": "boolean" },
     "verifiedAt": { "type": ["string", "null"] },
+    "proofs": {
+      "type": "object",
+      "properties": {
+        "tla": { "$ref": "#/$defs/proofRecord" },
+        "e2e": { "$ref": "#/$defs/proofRecord" },
+        "uiAudit": { "$ref": "#/$defs/proofRecord" }
+      }
+    },
     "tidySha": { "type": ["string", "null"] },
     "tidySummary": { "type": ["string", "null"] },
     "councilPassed": { "type": "boolean" },
@@ -29,9 +37,13 @@
           "sha": { "type": "string" },
           "scores": { "type": "object" },
           "medianScore": { "type": "number" },
+          "verdicts": { "type": "object" },
           "blockers": { "type": "integer" },
           "majors": { "type": ["integer", "null"] },
           "fixMajors": { "type": "integer" },
+          "lightCheck": { "type": "boolean" },
+          "reviewer": { "type": ["string", "null"] },
+          "verdict": { "enum": ["approve", "request-changes", null] },
           "areas": { "type": "array", "items": { "type": "string" } },
           "hotspots": { "type": "array", "items": { "type": "string" } },
           "followup": { "type": "boolean" },
@@ -60,9 +72,11 @@
     },
     "prUrl": { "type": ["string", "null"] },
     "prReady": { "type": "boolean" },
-    "ciStatus": { "enum": [null, "green", "failed"] },
+    "ciStatus": { "enum": [null, "green", "failed", "pending-parent"] },
     "ciSha": { "type": ["string", "null"] },
     "pauseReason": { "type": ["string", "null"] },
+    "archived": { "type": "boolean" },
+    "archivedAt": { "type": ["string", "null"], "format": "date-time" },
     "budgetsUsed": {
       "type": "object",
       "required": ["councilRounds", "ciFixPushes", "prWatchPushes"],
@@ -70,6 +84,19 @@
         "councilRounds": { "type": "integer" },
         "ciFixPushes": { "type": "integer" },
         "prWatchPushes": { "type": "integer" }
+      }
+    }
+  },
+  "$defs": {
+    "proofRecord": {
+      "type": ["object", "null"],
+      "required": ["sha", "status", "summary", "recordedAt"],
+      "properties": {
+        "sha": { "type": ["string", "null"] },
+        "status": { "enum": ["passed"] },
+        "artifact": { "type": ["string", "null"] },
+        "summary": { "type": "string" },
+        "recordedAt": { "type": "string", "format": "date-time" }
       }
     }
   }
