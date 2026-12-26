@@ -43,7 +43,7 @@ Read the repository's `AGENTS.md` (or `CLAUDE.md`) as well. If `hooks.workflowSk
    - Implement strictly to `<run-dir>/spec.md`. If `contract.roles.uiImplementer` is configured and the diff touches UI, delegate UI implementation to that configured model via `delegate_task`.
    - Commit logical changes using the repo's commit conventions.
    - Run verification commands under `crucible verify <run-dir>` (runs `contract.verify` when configured, or pass `-- <verify-command>`).
-   - Produce and record the **mandatory TLA+ formal model** (`<run-dir>/formal/`) and **complete E2E test suite** on every tier (`crucible record-proof --kind tla` and `--kind e2e`). For UI changes, run the candid full-page UI/UX & subtle-animation audit and record `--kind ui-audit` (stopping any local/mock servers before PR open).
+   - Produce and record the **mandatory TLA+ formal model** (`<run-dir>/formal/`) and **complete E2E test suite** on every tier (`crucible record-proof --kind tla` and `--kind e2e -- <e2e-command>`, which runs the suite itself and records it only when it passes). For UI changes, run the candid full-page UI/UX & subtle-animation audit and record `--kind ui-audit` (stopping any local/mock servers before PR open).
    - Advance the gate: `crucible gate <run-dir> tidy`.
 4. **Tidy** — Follow [references/tidy.md](references/tidy.md).
    - Run the 2-agent read-only DRY/KISS cleanup pass, apply valid fixes, commit, re-run `crucible verify`, and run `crucible record-tidy <run-dir>`.

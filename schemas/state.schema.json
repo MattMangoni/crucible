@@ -94,6 +94,7 @@
       "properties": {
         "sha": { "type": ["string", "null"] },
         "status": { "enum": ["passed"] },
+        "command": { "type": "string" },
         "artifact": { "type": ["string", "null"] },
         "summary": { "type": "string" },
         "recordedAt": { "type": "string", "format": "date-time" }

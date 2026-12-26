@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -272,7 +272,7 @@ describe("crucible", () => {
 
     fs.writeFileSync(path.join(run.formalDir, "widget.tla"), "---- MODULE widget ----\n====\n", "utf8");
     assert.equal(recordProof(run.runDir, { repoDir: repo, kind: "tla", summary: "TLC: 0 violations" }).ok, true);
-    assert.equal(recordProof(run.runDir, { repoDir: repo, kind: "e2e", summary: "GET /widgets E2E green" }).ok, true);
+    assert.equal(recordProof(run.runDir, { repoDir: repo, kind: "e2e", summary: "GET /widgets E2E green", command: "npm run e2e", exitCode: 0 }).ok, true);
 
     // Sneaky unreviewed commit after council must fail pr-open gate.
     fs.writeFileSync(path.join(repo, "widget.js"), "export const widget = 3;\n", "utf8");
@@ -430,7 +430,7 @@ describe("crucible", () => {
   function recordMandatoryProofs(run, repo) {
     fs.writeFileSync(path.join(run.formalDir, `${run.contract.slug}.tla`), "---- MODULE spec ----\n====\n", "utf8");
     assert.equal(recordProof(run.runDir, { repoDir: repo, kind: "tla", summary: "TLC: 0 violations" }).ok, true);
-    assert.equal(recordProof(run.runDir, { repoDir: repo, kind: "e2e", summary: "Full E2E suite passed" }).ok, true);
+    assert.equal(recordProof(run.runDir, { repoDir: repo, kind: "e2e", summary: "Full E2E suite passed", command: "npm run e2e", exitCode: 0 }).ok, true);
   }
 
   function commitAndVerify(repo, run, content) {
@@ -746,6 +746,34 @@ describe("crucible", () => {
     );
     assert.equal(tlaOut.ok, true);
     assert.equal(path.basename(tlaOut.proof.artifact), "cli.tla");
+  });
+
+  it("runs the e2e proof command itself and keeps the proof only while it passes", () => {
+    const repo = makeTempRepo(tmp, "e2e-proof-repo");
+    const run = initRun({ slug: "e2e-proof", repoDir: repo });
+    const recordE2e = (...cmd) => {
+      const res = spawnSync(
+        process.execPath,
+        [CLI, "record-proof", run.runDir, "--repo", repo, "--kind", "e2e", "--summary", "all flows", ...cmd],
+        { encoding: "utf8" }
+      );
+      return { status: res.status, ...JSON.parse(res.stdout) };
+    };
+    const currentProof = () => getStatus(run.runDir).proofs.e2e;
+
+    const withoutCommand = recordE2e();
+    assert.equal(withoutCommand.status, 1);
+    assert.match(withoutCommand.errors[0], /after `--`/);
+    assert.equal(currentProof(), null);
+
+    assert.equal(recordE2e("--", process.execPath, "-e", "").status, 0);
+    assert.equal(currentProof().status, "passed");
+    assert.match(currentProof().command, / -e /);
+
+    const failed = recordE2e("--", process.execPath, "-e", "process.exit(3)");
+    assert.equal(failed.status, 1);
+    assert.equal(failed.exitCode, 3);
+    assert.equal(currentProof(), null);
   });
 
   it("allows pending-parent CI on stacked runs only and computes topological merge-order waves", () => {

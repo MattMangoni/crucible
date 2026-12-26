@@ -143,7 +143,7 @@ Run tiers, roles & proofs:
 - `standard` (default) — `specCouncil: "auto"`, `2 + 1` verdict council (up to 2 full multi-model rounds + 1 optional single-reviewer fix-check; exits immediately after Round 1 if clean).
 - `heavy` (`crucible sign --tier heavy` or `--heavy`) — forces `specCouncil: "always"` alongside the `2 + 1` verdict council.
 - `roles` (optional) — `quickReviewer` sets the single reviewer for `quick` runs and `+1` light fix-checks; `uiImplementer` names a model to delegate UI implementation to.
-- `proofs` — `tla: true` and `e2e: true` are mandatory on all tiers (`crucible record-proof --kind tla|e2e`, with `.tla` models stored under `<run-dir>/formal/` by default). Sign UI changes with `--ui` to also gate on a candid full-page UI/UX & subtle-animation audit (`--kind ui-audit`).
+- `proofs` — `tla: true` and `e2e: true` are mandatory on all tiers (`crucible record-proof --kind tla|e2e`, with `.tla` models stored under `<run-dir>/formal/` by default; the E2E command goes after `--` and Crucible runs it itself). Sign UI changes with `--ui` to also gate on a candid full-page UI/UX & subtle-animation audit (`--kind ui-audit`).
 
 Council loop settings:
 - `passRule` — `verdict` (default): binary `APPROVE` / `REQUEST_CHANGES` + `0` accepted blockers & majors; exits immediately after Round 1 when clean, supports single-lens `--light-check` and fix-hunk majors via `+1` single-reviewer `record-council --followup`. Legacy `convergence` and `scores` rules remain supported.
@@ -160,7 +160,7 @@ Council loop settings:
 | `crucible sign <run-dir> [--tier quick\|standard\|heavy] [--ui]` | Validate `spec.md`, lock `contract.json`, apply tier, stack/group, & UI audit requirements, advance `grill` → `implement` |
 | `crucible lock -- <cmd...>` | Run any heavy command under the machine-wide mutex |
 | `crucible verify <run-dir> [-- <cmd...>]` | Run verification (explicit command or `contract.verify`) under the lock and stamp `verifiedSha` on `HEAD` |
-| `crucible record-proof <run-dir> --kind <tla\|e2e\|ui-audit> --summary <text>` | Record mandatory TLA+, E2E, or UI/UX & motion audit proof required before `pr-open` |
+| `crucible record-proof <run-dir> --kind <tla\|e2e\|ui-audit> --summary <text> [-- <cmd...>]` | Record mandatory TLA+, E2E, or UI/UX & motion audit proof required before `pr-open`. With a command (mandatory for `e2e`), run it under the lock and record only if it passes |
 | `crucible record-tidy <run-dir>` | Record completed tidy pass on clean `HEAD` |
 | `crucible record-council <run-dir> --verdicts <json> --blockers <n> --majors <n> [--fix-majors <n>] [--light-check] [--areas <a,b>]` | Record a council round, evaluate pass/early-exit, flag hot spots, enforce round cap (`--scores` still supported for legacy rules) |
 | `crucible record-council <run-dir> --followup [--reviewer <name>] [--verdict <approve\|request-changes>]` | Record the `+1` light fix-check for follow-up majors |

@@ -19,11 +19,12 @@ Crucible treats unit tests as the floor, not proof. Every run—across `quick`, 
 
 1. Write and run real end-to-end tests exercising every acceptance criterion in `spec.md` across happy paths, edge cases, invalid inputs, and error/recovery flows.
 2. Run against a real local or dedicated test environment (local server, real test database, real browser/HTTP calls)—never against production data.
-3. Execute under `crucible lock` / `crucible verify` (and re-run after tidy or council fixes so the suite stays green on `HEAD`).
-4. Record the passing suite:
+3. Put the whole suite behind one command that exits non-zero on any failure, then let Crucible run it under the heavy-command lock. The proof is recorded only when the command passes; a failure also clears the previous proof:
    ```sh
-   crucible record-proof <run-dir> --kind e2e --summary "<flows and scenarios proven end-to-end>"
+   crucible record-proof <run-dir> --kind e2e --summary "<flows and scenarios proven end-to-end>" -- <e2e-command>
    ```
+   Do not wrap `<e2e-command>` in `crucible lock` or `crucible verify`: `record-proof` already holds the lock.
+4. Run it again after tidy or council fixes and after merging the base, so the proof stays on `HEAD`.
 
 ## 3. Candid full-page UI/UX & subtle-animation audit (required when UI is touched)
 

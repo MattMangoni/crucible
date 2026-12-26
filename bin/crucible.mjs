@@ -36,7 +36,7 @@ Usage:
   crucible sign <run-dir> [--base <ref>] [--branch <name>] [--ticket <url>] [--depends-on <run>] [--group <name>] [--tier quick|standard|heavy] [--heavy] [--ui]
   crucible lock [--timeout <sec>] [--cwd <dir>] -- <cmd...>
   crucible verify <run-dir> [--repo <dir>] [--timeout <sec>] [-- <cmd...>]
-  crucible record-proof <run-dir> --kind <tla|e2e|ui-audit> [--repo <dir>] [--artifact <path>] --summary <text>
+  crucible record-proof <run-dir> --kind <tla|e2e|ui-audit> [--repo <dir>] [--artifact <path>] [--timeout <sec>] --summary <text> [-- <cmd...>]
   crucible record-tidy <run-dir> [--repo <dir>] [--summary <text>]
   crucible record-council <run-dir> [--repo <dir>] [--round <n>] [--verdicts <json>] [--scores <json>] --blockers <n> [--majors <n>] [--fix-majors <n>] [--light-check] [--areas <a,b>] [--notes <text>]
   crucible record-council <run-dir> --followup [--repo <dir>] [--reviewer <name>] [--verdict <approve|request-changes>] [--notes <text>]
@@ -175,11 +175,17 @@ async function main() {
       const runDir = positional[0];
       if (!runDir) throw new Error("record-proof requires <run-dir>");
       if (!flags.kind) throw new Error("record-proof requires --kind <tla|e2e|ui-audit>");
+      if (typeof flags.summary !== "string") throw new Error("record-proof requires --summary <text>");
+      const timeoutMs = flags.timeout ? Number(flags.timeout) * 1000 : undefined;
+      const workdir = flags.repo || process.cwd();
+      const exitCode = cmd.length > 0 ? await runWithLock(cmd, { cwd: workdir, timeoutMs }) : null;
       const result = recordProof(runDir, {
-        repoDir: flags.repo,
+        repoDir: workdir,
         kind: flags.kind,
         artifact: flags.artifact || null,
-        summary: flags.summary || "",
+        summary: flags.summary,
+        command: cmd.join(" ") || null,
+        exitCode,
       });
       printJson(result);
       if (!result.ok) process.exitCode = 1;
