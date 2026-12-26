@@ -7,6 +7,7 @@ Crucible treats unit tests as the floor, not proof. Every run—across `quick`, 
 1. Write a TLA+ specification (`.tla` + `.cfg`) modeling the change's state transitions, concurrency, boundaries, and safety/liveness invariants.
 2. **Where models live:** write models under `<run-dir>/formal/` by default so target repositories stay clean. Commit `.tla` files into the target repository **only** when the project already tracks TLA+ specs or `spec.md` explicitly asks for it.
 3. Run the model checker (TLC / `tla2tools.jar` / Apalache, or the repo's configured TLA+ command) under `crucible lock` and confirm **zero** invariant, property, or deadlock violations.
+   - Run TLC with the `tlc` command when it is on the PATH (already capped at 2 workers); look for another toolchain only if it is missing.
    - If no TLA+ toolchain is installed on the machine, pause (`crucible pause`) and report the missing toolchain to the user instead of simulating or skipping the check.
    - Re-check the model whenever subsequent tidy or council edits alter state transitions or invariants.
 4. Record the passing check:
