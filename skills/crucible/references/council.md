@@ -7,11 +7,12 @@ Crucible uses a **hub-and-spoke, verdict-based council** with **differentiated l
 
 ## Before each round
 
-1. Ensure working tree is clean and `verifiedSha === HEAD`.
-2. Resolve the configured `contract.council.members` via `orchestrator_capabilities` (already called once per thread). If a configured provider or model is unavailable, report it and pause instead of silently substituting.
-3. **UI/UX & subtle-animation audit** (`contract.proofs.uiAudit` / `contract.council.renderCheck`): whenever the diff touches UI (or the run was signed with `--ui`), follow [verification.md](verification.md#3-candid-full-page-uiux--subtle-animation-audit-required-when-ui-is-touched) before launching council members.
-4. **Proofs Digest:** read `crucible status <run-dir>` and prepare a concise **Proofs Digest** summarizing what is already machine-verified (TLA+ model & invariants checked, E2E flows verified, and full-page UI/UX audit results) so reviewers do not waste findings re-litigating proved invariants or rendered layouts.
-5. **Hot spots:** if the previous `record-council` returned `nextAction: "redesign-hotspots"`, do not patch those areas again. Redesign them (simpler state model, different structure, or drop the fragile behavior if the spec allows) and write the reasoning to the `redesignNote` path it returned (`<run-dir>/council/redesign-<N>.md`) before the round. `record-council` refuses the next round until that note exists.
+1. **Latest base (before Round 1):** `git fetch origin`. If the branch is behind `contract.base` and `contract.pr.autoMergeCleanBase` is `true`, merge the base cleanly, re-run `crucible verify`, and record the E2E proof again. On non-trivial conflicts, `crucible pause` and escalate.
+2. Ensure working tree is clean and `verifiedSha === HEAD`.
+3. Resolve the configured `contract.council.members` via `orchestrator_capabilities` (already called once per thread). If a configured provider or model is unavailable, report it and pause instead of silently substituting.
+4. **UI/UX & subtle-animation audit** (`contract.proofs.uiAudit` / `contract.council.renderCheck`): whenever the diff touches UI (or the run was signed with `--ui`), follow [verification.md](verification.md#3-candid-full-page-uiux--subtle-animation-audit-required-when-ui-is-touched) before launching council members.
+5. **Proofs Digest:** read `crucible status <run-dir>` and prepare a concise **Proofs Digest** summarizing what is already machine-verified (TLA+ model & invariants checked, E2E flows verified, and full-page UI/UX audit results) so reviewers do not waste findings re-litigating proved invariants or rendered layouts.
+6. **Hot spots:** if the previous `record-council` returned `nextAction: "redesign-hotspots"`, do not patch those areas again. Redesign them (simpler state model, different structure, or drop the fragile behavior if the spec allows) and write the reasoning to the `redesignNote` path it returned (`<run-dir>/council/redesign-<N>.md`) before the round. `record-council` refuses the next round until that note exists.
 
 ## Running Round N
 
@@ -94,6 +95,10 @@ crucible record-council <run-dir> \
 
 - `quick` (`crucible sign --tier quick`): 1 targeted review round with `contract.roles.quickReviewer` (or first member).
 - `standard` (default) & `heavy` (`crucible sign --tier heavy`): up to **2** full multi-model rounds + at most **1** light single-reviewer fix-check (`2 + 1`). Clean code exits automatically after Round 1.
+
+### Base merged after a passing round
+
+When the base advances after the council passed and the only new commits are merges of `contract.base`, run one extra review: a single read-only reviewer (`contract.roles.quickReviewer`, or the first member) checks how the merged changes interact with the branch's own diff. Record it with a normal `crucible record-council`: the CLI recognizes the base merge and does not consume the round budget. Any other commit after the passing round uses the budget as usual.
 
 ## Council table for the PR description
 

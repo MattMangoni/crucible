@@ -42,6 +42,7 @@
           "majors": { "type": ["integer", "null"] },
           "fixMajors": { "type": "integer" },
           "lightCheck": { "type": "boolean" },
+          "baseRefresh": { "type": "boolean" },
           "reviewer": { "type": ["string", "null"] },
           "verdict": { "enum": ["approve", "request-changes", null] },
           "areas": { "type": "array", "items": { "type": "string" } },

@@ -162,7 +162,7 @@ Council loop settings:
 | `crucible verify <run-dir> [-- <cmd...>]` | Run verification (explicit command or `contract.verify`) under the lock and stamp `verifiedSha` on `HEAD` |
 | `crucible record-proof <run-dir> --kind <tla\|e2e\|ui-audit> --summary <text> [-- <cmd...>]` | Record mandatory TLA+, E2E, or UI/UX & motion audit proof required before `pr-open`. With a command (mandatory for `e2e`), run it under the lock and record only if it passes |
 | `crucible record-tidy <run-dir>` | Record completed tidy pass on clean `HEAD` |
-| `crucible record-council <run-dir> --verdicts <json> --blockers <n> --majors <n> [--fix-majors <n>] [--light-check] [--areas <a,b>]` | Record a council round, evaluate pass/early-exit, flag hot spots, enforce round cap (`--scores` still supported for legacy rules) |
+| `crucible record-council <run-dir> --verdicts <json> --blockers <n> --majors <n> [--fix-majors <n>] [--light-check] [--areas <a,b>]` | Record a council round, evaluate pass/early-exit, flag hot spots, enforce round cap (`--scores` still supported for legacy rules). A review after merging only the base does not consume the cap |
 | `crucible record-council <run-dir> --followup [--reviewer <name>] [--verdict <approve\|request-changes>]` | Record the `+1` light fix-check for follow-up majors |
 | `crucible record-pr <run-dir> --url <url>` | Record opened PR URL |
 | `crucible record-ci <run-dir> --status <green\|failed\|pending-parent>` | Record CI outcome for `HEAD` (`pending-parent` allowed only on stacked runs with `dependsOn`) |

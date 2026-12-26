@@ -13,7 +13,7 @@ crucible gate <run-dir> pr-open
 Verify every pre-flight condition (stop and report the first failure; never fix a gate by rewriting published history):
 1. Working tree is clean and every commit is pushed.
 2. Branch contains the latest target base (`git fetch origin` and `git merge-base --is-ancestor <base> HEAD`).
-   - If behind during an autonomous run and `contract.pr.autoMergeCleanBase` is `true`, merge `<base>` cleanly (never force-push), re-verify with `crucible verify`, and re-run council if the merge touched non-trivial code. If conflicts are non-trivial, run `crucible pause` and escalate.
+   - If behind during an autonomous run and `contract.pr.autoMergeCleanBase` is `true`, merge `<base>` cleanly (never force-push), re-verify with `crucible verify`, record the E2E proof again, and run the extra review described in [council.md](council.md#base-merged-after-a-passing-round) (it does not consume the round budget). If conflicts are non-trivial, run `crucible pause` and escalate.
    - Outside a signed contract, ask the user before merging or rebasing base.
 3. Lint, typecheck, and tests passed on `HEAD`.
 4. Tidy and multi-model council review passed on `HEAD` with every valid finding fixed.

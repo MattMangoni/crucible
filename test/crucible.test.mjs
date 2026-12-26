@@ -440,6 +440,16 @@ describe("crucible", () => {
     assert.equal(recordVerify(run.runDir, { repoDir: repo, exitCode: 0 }).ok, true);
   }
 
+  function advanceAndMerge(repo, run, source, file) {
+    git(["checkout", source], repo);
+    fs.writeFileSync(path.join(repo, file), "x\n", "utf8");
+    git(["add", file], repo);
+    git(["commit", "-m", `feat: ${file}`], repo);
+    git(["checkout", run.contract.branch], repo);
+    git(["merge", "--no-edit", source], repo);
+    assert.equal(recordVerify(run.runDir, { repoDir: repo, exitCode: 0 }).ok, true);
+  }
+
   it("defaults to the verdict rule, differentiated lenses, current models, and 2+1 cap", () => {
     const repo = makeTempRepo(tmp, "defaults-repo");
     const { config } = resolveConfig(repo);
@@ -774,6 +784,65 @@ describe("crucible", () => {
     assert.equal(failed.status, 1);
     assert.equal(failed.exitCode, 3);
     assert.equal(currentProof(), null);
+  });
+
+  it("grants one budget-free council review when only the base was merged after a passing round", () => {
+    const repo = makeTempRepo(tmp, "base-refresh-repo");
+    const run = initRun({ slug: "base-refresh", repoDir: repo, base: "main", branch: "feat/base-refresh" });
+    fillValidSpec(run.specPath);
+    signRun(run.runDir, { tier: "quick" });
+    git(["checkout", "-b", "feat/base-refresh"], repo);
+    commitAndVerify(repo, run, "v1");
+    recordTidy(run.runDir, { repoDir: repo });
+    recordMandatoryProofs(run, repo);
+
+    const review = (verdict = "approve") =>
+      recordCouncil(run.runDir, {
+        repoDir: repo,
+        verdicts: { "GPT 6.3 Astra": verdict },
+        blockers: verdict === "approve" ? 0 : 1,
+        majors: 0,
+      });
+    const gate = (phase) => gatePhase(run.runDir, phase, { repoDir: repo }).ok;
+
+    assert.equal(review().passed, true);
+    assert.equal(gate("council"), false);
+
+    advanceAndMerge(repo, run, "main", "base-one.txt");
+    assert.equal(gate("pr-open"), false);
+    assert.equal(gate("council"), true);
+    const refresh = review();
+    assert.equal(refresh.passed, true);
+    assert.equal(refresh.round, 2);
+    assert.equal(getStatus(run.runDir).budgetsUsed.councilRounds, 1);
+    assert.equal(getRetroReport(run.runDir).hasFriction, false);
+    assert.equal(gate("council"), false);
+    assert.equal(gate("pr-open"), true);
+
+    advanceAndMerge(repo, run, "main", "base-two.txt");
+    commitAndVerify(repo, run, "own edit after the merge");
+    assert.equal(gate("council"), false);
+    git(["reset", "--hard", "HEAD~1"], repo);
+    recordVerify(run.runDir, { repoDir: repo, exitCode: 0 });
+    assert.equal(gate("council"), true);
+    assert.equal(review("request-changes").nextAction, "escalate-to-user");
+    assert.equal(gate("council"), false);
+  });
+
+  it("charges the council budget when a branch other than the base was merged", () => {
+    const repo = makeTempRepo(tmp, "other-merge-repo");
+    const run = initRun({ slug: "other-merge", repoDir: repo, base: "main", branch: "feat/other-merge" });
+    fillValidSpec(run.specPath);
+    signRun(run.runDir, { tier: "quick" });
+    git(["branch", "feat/unrelated"], repo);
+    git(["checkout", "-b", "feat/other-merge"], repo);
+    commitAndVerify(repo, run, "v1");
+    recordTidy(run.runDir, { repoDir: repo });
+    recordCouncil(run.runDir, { repoDir: repo, verdicts: { "GPT 6.3 Astra": "approve" }, blockers: 0, majors: 0 });
+
+    advanceAndMerge(repo, run, "feat/unrelated", "unrelated.txt");
+
+    assert.equal(gatePhase(run.runDir, "council", { repoDir: repo }).ok, false);
   });
 
   it("allows pending-parent CI on stacked runs only and computes topological merge-order waves", () => {

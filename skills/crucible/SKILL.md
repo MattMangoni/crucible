@@ -47,6 +47,7 @@ Read the repository's `AGENTS.md` (or `CLAUDE.md`) as well. If `hooks.workflowSk
    - Advance the gate: `crucible gate <run-dir> tidy`.
 4. **Tidy** — Follow [references/tidy.md](references/tidy.md).
    - Run the 2-agent read-only DRY/KISS cleanup pass, apply valid fixes, commit, re-run `crucible verify`, and run `crucible record-tidy <run-dir>`.
+   - Bring the branch up to date with `contract.base` now, so the council reviews what the PR will contain ([references/council.md](references/council.md#before-each-round)).
    - Advance the gate: `crucible gate <run-dir> council`.
 5. **Council Loop** — Follow [references/council.md](references/council.md).
    - Attach the **Proofs Digest** (TLA+, E2E, and full-page UI/UX audit summaries) to Round 1 so reviewers don't re-litigate machine-verified invariants or rendered layouts.
